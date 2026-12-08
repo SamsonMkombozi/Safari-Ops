@@ -1,0 +1,96 @@
+# Safari-Ops on the TechX server, deployed by Coolify (project Safari-Ops).
+# Same services as docker-compose.server.yml. Secrets are Coolify environment
+# variables (the keys of .env.server); data stays in the pre-existing volumes
+# safariops_db / safariops_media / safariops_logs (external, so they are reused).
+
+x-env: &env
+  SECRET_KEY: ${SECRET_KEY}
+  DEBUG: ${DEBUG}
+  HTTPS_ENABLED: ${HTTPS_ENABLED}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS}
+  SITE_URL: ${SITE_URL}
+  CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS}
+  DB_ENGINE: ${DB_ENGINE}
+  DB_NAME: ${DB_NAME}
+  DB_USER: ${DB_USER}
+  DB_PASSWORD: ${DB_PASSWORD}
+  DB_PORT: ${DB_PORT}
+  CACHE_URL: ${CACHE_URL}
+  WEB_CONCURRENCY: ${WEB_CONCURRENCY}
+  EMAIL_HOST: ${EMAIL_HOST}
+  EMAIL_PORT: ${EMAIL_PORT}
+  EMAIL_USE_TLS: ${EMAIL_USE_TLS}
+  EMAIL_USE_SSL: ${EMAIL_USE_SSL}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL}
+  SESSION_TIMEOUT_MINUTES: ${SESSION_TIMEOUT_MINUTES}
+  DB_HOST: db
+
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--default-time-zone=+03:00"]
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+    image: safariops-web:coolify
+    restart: unless-stopped
+    environment:
+      <<: *env
+      GUNICORN_BIND: 0.0.0.0:8000
+    depends_on:
+      db: { condition: service_healthy }
+    ports:
+      - "0.0.0.0:8600:8000"
+    volumes:
+      - media:/app/media
+      - logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8000/accounts/login/", "-H", "Host: 196.250.208.206"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+  scheduler:
+    image: safariops-web:coolify
+    pull_policy: never
+    restart: unless-stopped
+    command: ["scheduler"]
+    environment:
+      <<: *env
+    depends_on:
+      db: { condition: service_healthy }
+      web: { condition: service_started }
+    volumes:
+      - logs:/app/logs
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:58625:8025"   # web UI for caught email (SSH tunnel to view)
+
+volumes:
+  db:
+    external: true
+    name: safariops_db
+  media:
+    external: true
+    name: safariops_media
+  logs:
+    external: true
+    name: safariops_logs
